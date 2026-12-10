@@ -1,0 +1,16 @@
+#!name=统一凭证抓取(联通+各App)
+#!desc=一个模块抓所有凭证：联通 token、京东、夸克、网易云、极核、115、WorkBuddy。完整值显示在日志里。只读，不改请求、不做签到。
+#!author=助手
+
+[Script]
+联通Token = type=http-request,pattern=^https?://[^/]*(10010\.com|10010\.cn|chinaunicom\.cn|unicom\.com\.cn),script-path=https://raw.githubusercontent.com/Zoe993/surge-unicom-token/main/All-Capture.js,requires-body=false
+京东Cookie = type=http-request,pattern=^https://api\.m\.jd\.com/client\.action,script-path=https://raw.githubusercontent.com/Zoe993/surge-unicom-token/main/All-Capture.js,requires-body=false
+夸克Cookie = type=http-request,pattern=^https://drive-m\.quark\.cn,script-path=https://raw.githubusercontent.com/Zoe993/surge-unicom-token/main/All-Capture.js,requires-body=false
+网易云Cookie = type=http-request,pattern=^https?://music\.163\.com,script-path=https://raw.githubusercontent.com/Zoe993/surge-unicom-token/main/All-Capture.js,requires-body=false
+极核Token = type=http-request,pattern=^https://h5\.zeehoev\.com,script-path=https://raw.githubusercontent.com/Zoe993/surge-unicom-token/main/All-Capture.js,requires-body=false
+115Cookie = type=http-request,pattern=^https://(proapi\.115\.com|115\.com),script-path=https://raw.githubusercontent.com/Zoe993/surge-unicom-token/main/All-Capture.js,requires-body=false
+WorkBuddy刷新Token = type=http-request,pattern=^https://copilot\.tencent\.com/v2/plugin/auth/token/refresh,script-path=https://raw.githubusercontent.com/Zoe993/surge-unicom-token/main/All-Capture.js,requires-body=false
+WorkBuddyToken = type=http-request,pattern=^https://open\.workbuddy\.cn/,script-path=https://raw.githubusercontent.com/Zoe993/surge-unicom-token/main/All-Capture.js,requires-body=false
+
+[MITM]
+hostname = %APPEND% api.m.jd.com, drive-m.quark.cn, music.163.com, h5.zeehoev.com, proapi.115.com, 115.com, open.workbuddy.cn, copilot.tencent.com, *.10010.com, *.10010.cn, *.chinaunicom.cn, *.unicom.com.cn
