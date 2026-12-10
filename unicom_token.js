@@ -32,6 +32,26 @@ function getByPath(obj, path) {
   return path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj);
 }
 
+// 从请求 URL 的 query 参数里提取（如 ?version=1.0&token=xxx）
+function fromUrl() {
+  const url = ($request && $request.url) || '';
+  const q = url.indexOf('?');
+  if (q === -1) return null;
+  const params = url.substring(q + 1).split('&');
+  for (let i = 0; i < params.length; i++) {
+    const eq = params[i].indexOf('=');
+    if (eq === -1) continue;
+    const rawKey = params[i].substring(0, eq);
+    let rawVal = params[i].substring(eq + 1);
+    const key = decodeURIComponent(rawKey).toLowerCase();
+    try { rawVal = decodeURIComponent(rawVal); } catch (e) {}
+    if (KEY_HINTS.some(h => key.indexOf(h) !== -1) && rawVal.length >= MIN_LEN) {
+      return { value: rawVal, from: 'url:' + rawKey };
+    }
+  }
+  return null;
+}
+
 // 递归嗅探对象里像 token 的字符串
 function sniff(obj, depth) {
   if (depth > 6 || obj == null || typeof obj !== 'object') return null;
@@ -61,7 +81,11 @@ function sniff(obj, depth) {
 }
 
 function extract() {
-  // 1) 先看响应头（常见 Authorization / token 头）
+  // 1) 先看请求 URL 的 query 参数（你的包里 token 就在 URL 上）
+  const u = fromUrl();
+  if (u) return u;
+
+  // 2) 再看响应头（常见 Authorization / token 头）
   const headers = $response.headers || {};
   const hk = Object.keys(headers);
   for (let i = 0; i < hk.length; i++) {
@@ -72,7 +96,7 @@ function extract() {
     }
   }
 
-  // 2) 再看响应体 JSON
+  // 3) 再看响应体 JSON
   const body = $response.body;
   if (!body || typeof body !== 'string') return null;
   let json;
