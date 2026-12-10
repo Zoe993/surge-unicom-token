@@ -1,0 +1,146 @@
+// 统一凭证抓取脚本 (Surge) v4
+// 每个 App 每次触发都在日志里同时显示 ck 和 tk 两行。
+// 当前请求抓到的值优先；当前没有就从本地存储读已抓取的值补上。
+// 日志格式：[App] ck:值 / [App] tk:值，完整值单独一行，方便复制。
+// 只读：不改请求、不改账号、不做签到。不写 BoxJS，只存各自的 key。
+
+function safeDecode(s) {
+  try { return decodeURIComponent(s); } catch (e) { return s; }
+}
+
+// 存值：值变化才写、才弹通知
+function store(key, value, appName, type, subtitle) {
+  if (!value) return;
+  var prev = $persistentStore.read(key) || '';
+  if (value !== prev) {
+    $persistentStore.write(value, key);
+    $notification.post(appName + ' ' + type.toUpperCase() + ' 已获取', subtitle || '', '已保存，去 Surge 日志复制完整值');
+  }
+}
+
+// 同时显示 ck 和 tk：当前抓到的优先，否则读本地存储
+function showBoth(appName, ckKey, tkKey, ckNow, tkNow) {
+  var ck = ckNow || $persistentStore.read(ckKey) || '（未抓取）';
+  var tk = tkNow || $persistentStore.read(tkKey) || '（未抓取）';
+  console.log('[' + appName + '] ck: ' + ck);
+  console.log('[' + appName + '] tk: ' + tk);
+}
+
+// 抓取并同时显示。cookie=完整Cookie；tokenVal=独立token（没有则留空，用Cookie兜底）
+function savePair(appName, cookie, tokenVal, ckKey, tkKey, tkSubtitle) {
+  var ck = cookie || '';
+  var tk = tokenVal || ck;
+  store(ckKey, ck, appName, 'ck', '');
+  store(tkKey, tk, appName, 'tk', tkSubtitle || '');
+  showBoth(appName, ckKey, tkKey, ck, tk);
+}
+
+// 从请求头里取完整 Cookie（大小写不敏感）
+function getCookie(headers) {
+  var keys = Object.keys(headers || {});
+  for (var i = 0; i < keys.length; i++) {
+    if (keys[i].toLowerCase() === 'cookie') return headers[keys[i]];
+  }
+  return '';
+}
+
+// 从 Cookie 里取指定字段的值
+function cookieField(cookie, name) {
+  var m = cookie.match(new RegExp('(?:^|;)\\s*' + name + '=([^;]+)'));
+  return m ? m[1].trim() : '';
+}
+
+// 从 URL query 里提取 token 参数（如 ?version=1.0&token=xxx）
+function tokenFromUrl(url) {
+  var q = url.indexOf('?');
+  if (q === -1) return null;
+  var params = url.substring(q + 1).split('&');
+  for (var i = 0; i < params.length; i++) {
+    var eq = params[i].indexOf('=');
+    if (eq === -1) continue;
+    var rawKey = params[i].substring(0, eq);
+    var rawVal = params[i].substring(eq + 1);
+    var key = safeDecode(rawKey).toLowerCase();
+    if (key.indexOf('token') !== -1 && rawVal.length >= 16) {
+      return { value: safeDecode(rawVal), from: 'url:' + rawKey };
+    }
+  }
+  return null;
+}
+
+function main() {
+  var url = ($request && $request.url) || '';
+  var headers = ($request && $request.headers) || {};
+  var cookie = getCookie(headers);
+  var auth = headers['Authorization'] || headers['authorization'] || '';
+  var rt = headers['X-Refresh-Token'] || headers['x-refresh-token'] || '';
+
+  // 联通官方 App：dyeTag 请求头里的完整 Cookie（含 ecs_token）
+  if (/^https?:\/\/m\.client\.10010\.com(?::443)?\/tag-service\/v1\/tag\/dyeTag/.test(url)) {
+    var ecs = cookieField(cookie, 'ecs_token');
+    if (ecs) {
+      savePair('联通', cookie, ecs, 'UNICOM_COOKIE', 'UNICOM_TOKEN', 'ecs_token');
+    } else {
+      console.log('[联通] 未检测到 ecs_token，跳过');
+    }
+    $done({}); return;
+  }
+
+  // 联通：URL query 里的 token（埋点接口，本身无 Cookie，ck 从存储补）
+  if (/^https?:\/\/[^/]*(10010\.com|10010\.cn|chinaunicom\.cn|unicom\.com\.cn)/.test(url)) {
+    var t = tokenFromUrl(url);
+    if (!t) { console.log('[联通] URL 里没有找到 token，跳过'); $done({}); return; }
+    savePair('联通', '', t.value, 'UNICOM_COOKIE', 'unicom_token', '来源: ' + t.from);
+    $done({}); return;
+  }
+
+  // 京东：完整 Cookie + pt_key（tk）
+  if (/^https:\/\/api\.m\.jd\.com\/client\.action/.test(url)) {
+    savePair('京东', cookie, cookieField(cookie, 'pt_key'), 'JD_COOKIE', 'JD_TOKEN', 'pt_key');
+    $done({}); return;
+  }
+
+  // 夸克：完整 Cookie（无独立 token，tk 用 Cookie 兜底）
+  if (/^https:\/\/drive-m\.quark\.cn/.test(url)) {
+    savePair('夸克', cookie, '', 'QUARK_COOKIE', 'QUARK_TOKEN', '同 ck');
+    $done({}); return;
+  }
+
+  // 网易云：完整 Cookie + X-antiCheatToken（tk）
+  if (/^https?:\/\/music\.163\.com/.test(url)) {
+    var act = headers['X-antiCheatToken'] || headers['x-antiCheatToken'] || headers['x-anticheattoken'] || '';
+    savePair('网易云', cookie, act, 'NETEASE_COOKIE', 'NETEASE_TOKEN', 'X-antiCheatToken');
+    $done({}); return;
+  }
+
+  // 极核：完整 Cookie + Authorization Bearer（tk）
+  if (/^https:\/\/h5\.zeehoev\.com/.test(url)) {
+    var zm = auth.match(/^Bearer\s+(.+)$/);
+    savePair('极核', cookie, zm ? zm[1].trim() : '', 'ZEEHO_COOKIE', 'ZEEHO_TOKEN', 'Bearer');
+    $done({}); return;
+  }
+
+  // 115：完整 Cookie（无独立 token，tk 用 Cookie 兜底；有证书锁定，MITM 可能抓不到）
+  if (/^https:\/\/(proapi\.115\.com|115\.com)/.test(url)) {
+    savePair('115', cookie, '', 'CK_115', 'TOKEN_115', '同 ck');
+    $done({}); return;
+  }
+
+  // WorkBuddy 刷新 Token：完整 Cookie + X-Refresh-Token（tk）
+  if (/^https:\/\/copilot\.tencent\.com\/v2\/plugin\/auth\/token\/refresh/.test(url)) {
+    savePair('WorkBuddy', cookie, rt, 'WORKBUDDY_COOKIE', 'WORKBUDDY_REFRESH_TOKEN', 'X-Refresh-Token');
+    $done({}); return;
+  }
+
+  // WorkBuddy：open.workbuddy.cn 的请求
+  if (/^https:\/\/open\.workbuddy\.cn\//.test(url)) {
+    var wm = auth.match(/^Bearer\s+(.+)$/);
+    savePair('WorkBuddy', cookie, rt || (wm ? wm[1].trim() : ''), 'WORKBUDDY_COOKIE', 'WORKBUDDY_AT', rt ? 'X-Refresh-Token' : 'Bearer');
+    $done({}); return;
+  }
+
+  console.log('[统一抓取] 未匹配到已知 App: ' + url);
+  $done({});
+}
+
+main();
