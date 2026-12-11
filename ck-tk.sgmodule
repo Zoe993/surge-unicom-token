@@ -1,4 +1,5 @@
 #!name=ck~tk抓取合集
+#!category=自用
 #!desc=联通、京东、夸克、网易云、极核、115、WorkBuddy 凭证抓取。统一显示 wskey/ck/tk，缺失沿用缓存；内容不变60秒内不重复输出凭证日志、不通知。只读请求，本机保存，不写BoxJS。
 #!author=助手
 
