@@ -1,55 +1,29 @@
-// 统一凭证抓取脚本 (Surge) v7
-// 每个 App 每次触发都在日志里同时显示 ck 和 tk 两行。
-// tk 只显示真正的独立 token；没有独立 token 的 App 显示「未获取」，不再用 Cookie 兜底。
-// 通知节流：同一凭证内容没变不通知；内容变了但距上次通知不足 60 秒也不通知。
-// 日志格式：[App] ck:值 / [App] tk:值，完整值单独一行，方便复制。
-// 只读：不改请求、不改账号、不做签到。不写 BoxJS，只存各自的 key。
-
-var NOTIF_KEY = '__notif_log__';   // 通知节流记录（存各自凭证的上次通知内容与时间）
-var THROTTLE_MS = 60 * 1000;       // 1 分钟内不重复通知
-
-function safeDecode(s) {
-  try { return decodeURIComponent(s); } catch (e) { return s; }
-}
-
-// 通知节流：内容相同不通知；内容不同但距上次通知 < 60 秒也不通知
-function notifyThrottled(key, content, appName, type, subtitle) {
-  var log = {};
-  var raw = $persistentStore.read(NOTIF_KEY);
-  if (raw) { try { log = JSON.parse(raw); } catch (e) { log = {}; } }
-  var prev = log[key];
+// v8: wskey/ck/tk 缓存展示；相同内容60秒内静默；京东按账号隔离。
+var THROTTLE_MS = 60000;
+function safeDecode(s) { try { return decodeURIComponent(s); } catch(e) { return s; } }
+function readJSON(key) { try { return JSON.parse($persistentStore.read(key) || '{}') || {}; } catch(e) { return {}; } }
+function report(app, scope, values, legacy) {
+  var key = '__credentials_v8__' + scope;
+  var state = readJSON(key);
+  var fields = ['wskey','ck','tk'];
+  fields.forEach(function(f) {
+    if (values[f]) state[f] = values[f];
+    if (!state[f] && legacy && legacy[f]) state[f] = $persistentStore.read(legacy[f]) || '';
+  });
+  var snapshot = JSON.stringify(fields.map(function(f) { return state[f] || ''; }));
   var now = Date.now();
-  if (prev && prev.value === content) return;          // 内容没变，不重复通知
-  if (prev && (now - prev.ts) < THROTTLE_MS) return;   // 1 分钟内，不重复通知
-  $notification.post(appName + ' ' + type.toUpperCase() + ' 已获取', subtitle || '', '已保存，去 Surge 日志复制完整值');
-  log[key] = { value: content, ts: now };
-  $persistentStore.write(JSON.stringify(log), NOTIF_KEY);
-}
-
-// 存值（变化才写）+ 节流通知
-function store(key, value, appName, type, subtitle) {
-  if (!value) return;
-  var prev = $persistentStore.read(key) || '';
-  if (value !== prev) $persistentStore.write(value, key);
-  notifyThrottled(key, value, appName, type, subtitle);
-}
-
-// 同时显示 ck 和 tk。
-// ck: 当前值优先，否则读存储。
-// tk: 仅当该 App 有独立 token(tkKey 非空) 才显示真实值/存储值，否则显示「未获取」；绝不写 Cookie 内容。
-function savePair(appName, cookie, tokenVal, ckKey, tkKey, tkSubtitle) {
-  var ck = cookie || '';
-  store(ckKey, ck, appName, 'ck', '');
-  if (tkKey && tokenVal) {
-    store(tkKey, tokenVal, appName, 'tk', tkSubtitle || '');
+  var unchanged = snapshot === state.lastOutput;
+  if (unchanged && now - (state.lastOutputAt || 0) < THROTTLE_MS) return;
+  fields.forEach(function(f) { console.log('[' + app + '] ' + f + ': ' + (state[f] || '未获取')); });
+  if (!unchanged && fields.some(function(f) { return !!state[f]; })) {
+    $notification.post(app + ' 凭证已更新', '', '已保存，去 Surge 日志复制完整值');
   }
-  var showCk = ck || $persistentStore.read(ckKey) || '未获取';
-  var showTk = '未获取';
-  if (tkKey) {
-    showTk = tokenVal || $persistentStore.read(tkKey) || '未获取';
-  }
-  console.log('[' + appName + '] ck: ' + showCk);
-  console.log('[' + appName + '] tk: ' + showTk);
+  state.lastOutput = snapshot; state.lastOutputAt = now;
+  $persistentStore.write(JSON.stringify(state), key);
+  if (legacy) fields.forEach(function(f) { if (legacy[f] && state[f]) $persistentStore.write(state[f], legacy[f]); });
+}
+function savePair(app, cookie, token, ckKey, tkKey) {
+  report(app, app, {ck:cookie, tk:token, wskey:cookieField(cookie || '', 'wskey')}, {ck:ckKey, tk:tkKey});
 }
 
 // 从请求头里取完整 Cookie（大小写不敏感）
@@ -95,53 +69,38 @@ function main() {
   // 联通官方 App：dyeTag 请求头里的完整 Cookie（含 ecs_token）
   if (/^https?:\/\/m\.client\.10010\.com(?::443)?\/tag-service\/v1\/tag\/dyeTag/.test(url)) {
     var ecs = cookieField(cookie, 'ecs_token');
-    if (ecs) {
-      savePair('联通', cookie, ecs, 'UNICOM_COOKIE', 'UNICOM_TOKEN', 'ecs_token');
-    } else {
-      console.log('[联通] 未检测到 ecs_token，跳过');
-    }
+    savePair('联通', cookie, ecs, 'UNICOM_COOKIE', 'UNICOM_TOKEN');
     $done({}); return;
   }
 
   // 联通：URL query 里的 token（埋点接口，本身无 Cookie，ck 从存储补）
   if (/^https?:\/\/[^/]*(10010\.com|10010\.cn|chinaunicom\.cn|unicom\.com\.cn)/.test(url)) {
     var t = tokenFromUrl(url);
-    if (!t) { console.log('[联通] URL 里没有找到 token，跳过'); $done({}); return; }
-    savePair('联通', '', t.value, 'UNICOM_COOKIE', 'unicom_token', '来源: ' + t.from);
+    savePair('联通', cookie, t ? t.value : '', 'UNICOM_COOKIE', 'UNICOM_TOKEN');
     $done({}); return;
   }
 
-  // 京东：只从当前请求提取，不混用其他账号或历史 Token。
+  // 京东按账号复用缓存；没有账号信息时使用独立的未识别缓存。
   if (/^https:\/\/(?:[a-z0-9-]+\.)*jd\.com(?::443)?\//i.test(url)) {
     var ptKey = cookieField(cookie, 'pt_key');
-    var ptPin = cookieField(cookie, 'pt_pin');
+    var pin = cookieField(cookie, 'pt_pin') || cookieField(cookie, 'pin');
     var wskey = cookieField(cookie, 'wskey');
-    var appPin = cookieField(cookie, 'pin');
-    if (ptKey && ptPin) {
-      var jdCk = 'pt_key=' + ptKey + ';pt_pin=' + ptPin + ';';
-      // 每个账号独立保存；兼容键始终保存同一个当前账号的完整配对。
-      var accountKey = 'JD_ACCOUNT_' + encodeURIComponent(ptPin);
-      var pair = JSON.stringify({cookie: jdCk, pt_key: ptKey, pt_pin: ptPin});
-      $persistentStore.write(pair, accountKey);
-      $persistentStore.write(jdCk, 'JD_COOKIE');
-      $persistentStore.write(ptKey, 'JD_TOKEN');
-      $persistentStore.write(ptPin, 'JD_PIN');
-      notifyThrottled(accountKey, jdCk, '京东', 'pt_key', '已捕获 pt_key + pt_pin（未验证有效期）');
-      console.log('[京东] ck: ' + jdCk);
-      console.log('[京东] tk: ' + ptKey);
-    } else if (wskey) {
-      if (appPin) {
-        $persistentStore.write(JSON.stringify({wskey: wskey, pin: appPin}), 'JD_WSKEY_ACCOUNT_' + encodeURIComponent(appPin));
-      }
-      console.log('[京东] wskey: ' + wskey);
-      console.log('[京东] ck: 未获取完整 pt_key + pt_pin');
-      console.log('[京东] tk: 未获取 pt_key（当前只有 App wskey）');
-      console.log('[京东] 请在浏览器打开 m.jd.com，登录后访问账户页面；wskey 不等于 pt_key。');
-    } else {
-      console.log('[京东] ck: 未获取完整 pt_key + pt_pin');
-      console.log('[京东] tk: 未获取 pt_key');
-      if (ptKey) console.log('[京东] 请求含 pt_key 但缺少 pt_pin，未覆盖已保存账号。');
+    var scope = pin ? 'JD:' + encodeURIComponent(safeDecode(pin)) : 'JD:unknown';
+    var previous = pin ? readJSON('JD_ACCOUNT_' + encodeURIComponent(pin)) : {};
+    var oldWs = pin ? readJSON('JD_WSKEY_ACCOUNT_' + encodeURIComponent(pin)) : {};
+    var oldPin = $persistentStore.read('JD_PIN') || '';
+    var same = pin && safeDecode(oldPin) === safeDecode(pin);
+    var fullCk = ptKey && cookieField(cookie,'pt_pin') ? 'pt_key=' + ptKey + ';pt_pin=' + cookieField(cookie,'pt_pin') + ';' : '';
+    report('京东', scope, {
+      wskey:wskey || oldWs.wskey || '',
+      ck:fullCk || previous.cookie || (same ? $persistentStore.read('JD_COOKIE') : ''),
+      tk:ptKey || previous.pt_key || (same ? $persistentStore.read('JD_TOKEN') : '')
+    });
+    if (fullCk) {
+      $persistentStore.write(JSON.stringify({cookie:fullCk,pt_key:ptKey,pt_pin:pin}), 'JD_ACCOUNT_' + encodeURIComponent(pin));
+      $persistentStore.write(fullCk,'JD_COOKIE'); $persistentStore.write(ptKey,'JD_TOKEN'); $persistentStore.write(pin,'JD_PIN');
     }
+    if (wskey && pin) $persistentStore.write(JSON.stringify({wskey:wskey,pin:pin}), 'JD_WSKEY_ACCOUNT_' + encodeURIComponent(pin));
     $done({}); return;
   }
 
