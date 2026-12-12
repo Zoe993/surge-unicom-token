@@ -1,7 +1,12 @@
 // 统一凭证抓取: wskey/ck/tk 缓存展示；相同内容60秒内静默；京东按账号隔离。
 var THROTTLE_MS = 60000;
 function safeDecode(s) { try { return decodeURIComponent(s); } catch(e) { return s; } }
-function readJSON(key) { try { return JSON.parse($persistentStore.read(key) || '{}') || {}; } catch(e) { return {}; } }
+function readJSON(key) {
+  try {
+    var value = JSON.parse($persistentStore.read(key) || '{}');
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch(e) { return {}; }
+}
 function report(app, scope, values, legacy) {
   var key = '__credentials_v8__' + scope;
   var state = readJSON(key);
@@ -23,17 +28,20 @@ function report(app, scope, values, legacy) {
   if (legacy) fields.forEach(function(f) { if (legacy[f] && state[f]) $persistentStore.write(state[f], legacy[f]); });
 }
 function savePair(app, cookie, token, ckKey, tkKey) {
-  report(app, app, {ck:cookie, tk:token, wskey:cookieField(cookie || '', 'wskey')}, {ck:ckKey, tk:tkKey});
+  // 旧 WorkBuddy 综合缓存无法区分 AT/刷新令牌，按类型重建并回读各自旧键。
+  var scope = app === 'WorkBuddy' ? app + ':' + tkKey : app;
+  report(app, scope, {ck:cookie, tk:token, wskey:cookieField(cookie || '', 'wskey')}, {ck:ckKey, tk:tkKey});
 }
 
 // 从请求头里取完整 Cookie（大小写不敏感）
-function getCookie(headers) {
+function getHeader(headers, name) {
   var keys = Object.keys(headers || {});
   for (var i = 0; i < keys.length; i++) {
-    if (keys[i].toLowerCase() === 'cookie') return headers[keys[i]];
+    if (keys[i].toLowerCase() === name.toLowerCase()) return headers[keys[i]];
   }
   return '';
 }
+function getCookie(headers) { return getHeader(headers, 'Cookie'); }
 
 // 从 Cookie 里取指定字段的值
 function cookieField(cookie, name) {
@@ -63,8 +71,8 @@ function main() {
   var url = ($request && $request.url) || '';
   var headers = ($request && $request.headers) || {};
   var cookie = getCookie(headers);
-  var auth = headers['Authorization'] || headers['authorization'] || '';
-  var rt = headers['X-Refresh-Token'] || headers['x-refresh-token'] || '';
+  var auth = getHeader(headers, 'Authorization');
+  var rt = getHeader(headers, 'X-Refresh-Token');
 
   // 联通官方 App：dyeTag 请求头里的完整 Cookie（含 ecs_token）
   if (/^https?:\/\/m\.client\.10010\.com(?::443)?\/tag-service\/v1\/tag\/dyeTag/.test(url)) {
@@ -74,7 +82,7 @@ function main() {
   }
 
   // 联通：URL query 里的 token（埋点接口，本身无 Cookie，ck 从存储补）
-  if (/^https?:\/\/[^/]*(10010\.com|10010\.cn|chinaunicom\.cn|unicom\.com\.cn)/.test(url)) {
+  if (/^https?:\/\/(?:[a-z0-9-]+\.)*(?:10010\.com|10010\.cn|chinaunicom\.cn|unicom\.com\.cn)(?::\d+)?(?:[/?#]|$)/.test(url)) {
     var t = tokenFromUrl(url);
     savePair('联通', cookie, t ? t.value : '', 'UNICOM_COOKIE', 'UNICOM_TOKEN');
     $done({}); return;
@@ -105,27 +113,27 @@ function main() {
   }
 
   // 夸克：只有 Cookie，无独立 token → tk 显示「未获取」
-  if (/^https:\/\/drive-m\.quark\.cn/.test(url)) {
+  if (/^https:\/\/drive-m\.quark\.cn(?::\d+)?(?:[/?#]|$)/.test(url)) {
     savePair('夸克', cookie, '', 'QUARK_COOKIE', '', '');
     $done({}); return;
   }
 
   // 网易云：完整 Cookie + X-antiCheatToken（tk）
-  if (/^https?:\/\/music\.163\.com/.test(url)) {
-    var act = headers['X-antiCheatToken'] || headers['x-antiCheatToken'] || headers['x-anticheattoken'] || '';
+  if (/^https?:\/\/music\.163\.com(?::\d+)?(?:[/?#]|$)/.test(url)) {
+    var act = getHeader(headers, 'X-antiCheatToken');
     savePair('网易云', cookie, act, 'NETEASE_COOKIE', 'NETEASE_TOKEN', 'X-antiCheatToken');
     $done({}); return;
   }
 
   // 极核：完整 Cookie + Authorization Bearer（tk）
-  if (/^https:\/\/h5\.zeehoev\.com/.test(url)) {
+  if (/^https:\/\/h5\.zeehoev\.com(?::\d+)?(?:[/?#]|$)/.test(url)) {
     var zm = auth.match(/^Bearer\s+(.+)$/);
     savePair('极核', cookie, zm ? zm[1].trim() : '', 'ZEEHO_COOKIE', 'ZEEHO_TOKEN', 'Bearer');
     $done({}); return;
   }
 
   // 115：只有 Cookie，无独立 token → tk 显示「未获取」（有证书锁定，MITM 可能抓不到）
-  if (/^https:\/\/(proapi\.115\.com|115\.com)/.test(url)) {
+  if (/^https:\/\/(proapi\.115\.com|115\.com)(?::\d+)?(?:[/?#]|$)/.test(url)) {
     savePair('115', cookie, '', 'CK_115', '', '');
     $done({}); return;
   }
@@ -139,7 +147,7 @@ function main() {
   // WorkBuddy：open.workbuddy.cn 的请求
   if (/^https:\/\/open\.workbuddy\.cn\//.test(url)) {
     var wm = auth.match(/^Bearer\s+(.+)$/);
-    savePair('WorkBuddy', cookie, rt || (wm ? wm[1].trim() : ''), 'WORKBUDDY_COOKIE', 'WORKBUDDY_AT', rt ? 'X-Refresh-Token' : 'Bearer');
+    savePair('WorkBuddy', cookie, rt || (wm ? wm[1].trim() : ''), 'WORKBUDDY_COOKIE', rt ? 'WORKBUDDY_REFRESH_TOKEN' : 'WORKBUDDY_AT', rt ? 'X-Refresh-Token' : 'Bearer');
     $done({}); return;
   }
 
